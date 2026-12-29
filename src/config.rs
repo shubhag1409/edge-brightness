@@ -33,7 +33,9 @@ pub struct Config {
     pub kbd_max_level: u8,
     /// Keyboard backlight sensitivity (levels per full trackpad height).
     pub kbd_sensitivity: f32,
-    /// Lock mouse cursor movement while actively dragging brightness.
+    /// Speaker volume sensitivity (right-edge triple-tap multiplier; 1.6 = full height spans 160%).
+    pub volume_sensitivity: f32,
+    /// Lock mouse cursor movement while actively dragging.
     pub lock_cursor: bool,
     /// Show the translucent floating pill HUD on the right edge of the screen.
     pub show_osd: bool,
@@ -59,6 +61,7 @@ impl Default for Config {
             max_brightness: 100,
             kbd_max_level: 2,
             kbd_sensitivity: 6.0,
+            volume_sensitivity: 1.6,
             lock_cursor: true,
             show_osd: false,
             show_tray: false,
@@ -119,6 +122,9 @@ impl Config {
              kbd_max_level={}\n\
              kbd_sensitivity={}\n\
              \n\
+             # Speaker volume adjustment feel (right edge triple-tap)\n\
+             volume_sensitivity={}\n\
+             \n\
              # Behavior\n\
              lock_cursor={}\n\
              show_osd={}\n\
@@ -138,6 +144,7 @@ impl Config {
             self.max_brightness,
             self.kbd_max_level,
             self.kbd_sensitivity,
+            self.volume_sensitivity,
             self.lock_cursor,
             self.show_osd,
             self.show_tray,
@@ -232,6 +239,11 @@ impl Config {
                         self.kbd_sensitivity = x;
                     }
                 }
+                "volume_sensitivity" => {
+                    if let Ok(x) = val.parse() {
+                        self.volume_sensitivity = x;
+                    }
+                }
                 "lock_cursor" => {
                     if let Ok(x) = val.parse() {
                         self.lock_cursor = x;
@@ -262,5 +274,6 @@ impl Config {
         self.max_brightness = self.max_brightness.clamp(self.min_brightness + 1, 100);
         self.kbd_max_level = self.kbd_max_level.clamp(1, 3);
         self.kbd_sensitivity = self.kbd_sensitivity.clamp(1.0, 20.0);
+        self.volume_sensitivity = self.volume_sensitivity.clamp(0.2, 6.0);
     }
 }

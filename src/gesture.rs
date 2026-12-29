@@ -126,11 +126,11 @@ impl GestureDetector {
         }
     }
 
-    fn in_zone(&self, x: f32, y: f32, margin: f32) -> bool {
-        x >= (self.zone.x_min - margin).max(0.0)
-            && x <= (self.zone.x_max + margin).min(1.0)
-            && y >= (self.zone.y_min - margin).max(0.0)
-            && y <= (self.zone.y_max + margin).min(1.0)
+    fn in_zone(&self, x: f32, y: f32, y_margin: f32) -> bool {
+        x >= self.zone.x_min
+            && x <= self.zone.x_max
+            && y >= (self.zone.y_min - y_margin).max(0.0)
+            && y <= (self.zone.y_max + y_margin).min(1.0)
     }
 
     #[inline]
@@ -437,9 +437,9 @@ mod tests {
         let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
-        // 1st tap on right-middle edge
+        // 1st tap on right-middle edge (within 0.5 in of right edge)
         assert_eq!(
-            d.process_frame(&tap_contact(1, 0.90, 0.50), 50, t0),
+            d.process_frame(&tap_contact(1, 0.95, 0.50), 50, t0),
             GestureEvent::None
         );
         assert_eq!(
@@ -450,7 +450,7 @@ mod tests {
         // 2nd tap enters mode
         assert_eq!(
             d.process_frame(
-                &tap_contact(2, 0.90, 0.50),
+                &tap_contact(2, 0.95, 0.50),
                 50,
                 t0 + Duration::from_millis(180)
             ),
@@ -460,7 +460,7 @@ mod tests {
 
         // Slide finger UP (Y decreases from 0.50 to 0.30 -> +0.20 * 100 * 1.6 = +32 -> 82%)
         let ev = d.process_frame(
-            &tap_contact(2, 0.90, 0.30),
+            &tap_contact(2, 0.95, 0.30),
             50,
             t0 + Duration::from_millis(240),
         );
@@ -468,7 +468,7 @@ mod tests {
 
         // Slide finger DOWN (Y increases from 0.30 to 0.50 -> -32 -> 50%)
         let ev = d.process_frame(
-            &tap_contact(2, 0.90, 0.50),
+            &tap_contact(2, 0.95, 0.50),
             82,
             t0 + Duration::from_millis(320),
         );
@@ -495,11 +495,11 @@ mod tests {
         let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
-        d.process_frame(&tap_contact(1, 0.90, 0.50), 40, t0);
+        d.process_frame(&tap_contact(1, 0.95, 0.50), 40, t0);
         d.process_frame(&[], 40, t0 + Duration::from_millis(70));
         assert_eq!(
             d.process_frame(
-                &tap_contact(2, 0.91, 0.51),
+                &tap_contact(2, 0.96, 0.51),
                 40,
                 t0 + Duration::from_millis(160)
             ),
@@ -512,7 +512,7 @@ mod tests {
         // Touch back down within reentry_grace_ms (1200ms) and slide up
         assert_eq!(
             d.process_frame(
-                &tap_contact(3, 0.90, 0.55),
+                &tap_contact(3, 0.95, 0.55),
                 40,
                 t0 + Duration::from_millis(500)
             ),
@@ -520,7 +520,7 @@ mod tests {
         );
         assert_eq!(
             d.process_frame(
-                &tap_contact(3, 0.90, 0.45),
+                &tap_contact(3, 0.95, 0.45),
                 40,
                 t0 + Duration::from_millis(560)
             ),
@@ -593,14 +593,26 @@ mod tests {
             GestureEvent::None
         );
 
+        // 0.80 (~0.94 in from right edge) should be ignored now
+        d.process_frame(&tap_contact(5, 0.80, 0.50), 50, t0 + Duration::from_millis(1000));
+        d.process_frame(&[], 50, t0 + Duration::from_millis(1080));
+        assert_eq!(
+            d.process_frame(
+                &tap_contact(6, 0.80, 0.50),
+                50,
+                t0 + Duration::from_millis(1180)
+            ),
+            GestureEvent::None
+        );
+
         // Top-right corner (y=0.05)
-        d.process_frame(&tap_contact(3, 0.95, 0.05), 50, t0 + Duration::from_millis(500));
-        d.process_frame(&[], 50, t0 + Duration::from_millis(580));
+        d.process_frame(&tap_contact(3, 0.95, 0.05), 50, t0 + Duration::from_millis(1500));
+        d.process_frame(&[], 50, t0 + Duration::from_millis(1580));
         assert_eq!(
             d.process_frame(
                 &tap_contact(4, 0.95, 0.05),
                 50,
-                t0 + Duration::from_millis(680)
+                t0 + Duration::from_millis(1680)
             ),
             GestureEvent::None
         );
@@ -613,11 +625,11 @@ mod tests {
         let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
-        d.process_frame(&tap_contact(1, 0.90, 0.50), 50, t0);
+        d.process_frame(&tap_contact(1, 0.95, 0.50), 50, t0);
         d.process_frame(&[], 50, t0 + Duration::from_millis(80));
         assert_eq!(
             d.process_frame(
-                &tap_contact(2, 0.90, 0.50),
+                &tap_contact(2, 0.95, 0.50),
                 50,
                 t0 + Duration::from_millis(180)
             ),

@@ -44,8 +44,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            zone_x_min: 0.78,
-            left_zone_x_max: 0.22,
+            zone_x_min: 0.893,
+            left_zone_x_max: 0.107,
             zone_y_min: 0.20,
             zone_y_max: 0.80,
             tap_max_duration_ms: 280,

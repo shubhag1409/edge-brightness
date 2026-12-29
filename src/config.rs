@@ -31,6 +31,8 @@ pub struct Config {
     pub lock_cursor: bool,
     /// Show the translucent floating pill HUD on the right edge of the screen.
     pub show_osd: bool,
+    /// Show the sun icon in the Windows system tray.
+    pub show_tray: bool,
 }
 
 impl Default for Config {
@@ -49,7 +51,8 @@ impl Default for Config {
             min_brightness: 1,
             max_brightness: 100,
             lock_cursor: true,
-            show_osd: true,
+            show_osd: false,
+            show_tray: false,
         }
     }
 }
@@ -104,7 +107,8 @@ impl Config {
              \n\
              # Behavior\n\
              lock_cursor={}\n\
-             show_osd={}\n",
+             show_osd={}\n\
+             show_tray={}\n",
             self.zone_x_min,
             self.zone_y_min,
             self.zone_y_max,
@@ -119,6 +123,7 @@ impl Config {
             self.max_brightness,
             self.lock_cursor,
             self.show_osd,
+            self.show_tray,
         );
         fs::write(path, content)
     }
@@ -203,6 +208,11 @@ impl Config {
                 "show_osd" => {
                     if let Ok(x) = val.parse() {
                         self.show_osd = x;
+                    }
+                }
+                "show_tray" => {
+                    if let Ok(x) = val.parse() {
+                        self.show_tray = x;
                     }
                 }
                 _ => {}

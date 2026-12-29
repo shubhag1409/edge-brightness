@@ -69,6 +69,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let debug = args.iter().any(|a| a == "--debug" || a == "-d");
     let test_wmi = args.iter().any(|a| a == "--test-wmi");
+    let force_tray = args.iter().any(|a| a == "--tray");
+    let force_osd = args.iter().any(|a| a == "--osd");
 
     if debug || test_wmi {
         unsafe {
@@ -162,14 +164,25 @@ fn main() {
         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hinstance, 0).unwrap_or_default()
     };
 
-    let osd = OsdWindow::new(OSD_CLASS_NAME);
-    let tray = Some(TrayIcon::add(msg_hwnd, true));
+    let show_osd = cfg.show_osd || force_osd;
+    let show_tray = cfg.show_tray || force_tray;
+
+    let osd = if show_osd {
+        OsdWindow::new(OSD_CLASS_NAME)
+    } else {
+        None
+    };
+    let tray = if show_tray {
+        Some(TrayIcon::add(msg_hwnd, true))
+    } else {
+        None
+    };
 
     let state = AppState {
         debug,
         enabled: true,
         lock_cursor: cfg.lock_cursor,
-        show_osd: cfg.show_osd,
+        show_osd,
         parser: TouchParser::new(),
         detector: GestureDetector::new(cfg),
         brightness: BrightnessController::start(debug),
@@ -449,7 +462,9 @@ fn handle_menu_command(cmd: u32) {
                 if let Ok(mut opt) = cell.try_borrow_mut() {
                     if let Some(app) = opt.as_mut() {
                         app.show_osd = !app.show_osd;
-                        if !app.show_osd {
+                        if app.show_osd && app.osd.is_none() {
+                            app.osd = OsdWindow::new(OSD_CLASS_NAME);
+                        } else if !app.show_osd {
                             if let Some(osd) = app.osd.as_mut() {
                                 osd.begin_fade();
                             }

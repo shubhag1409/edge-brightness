@@ -55,15 +55,55 @@ enum State {
 const ACTIVE_DRAG_DEADZONE: f32 = 0.008;
 const ACTIVE_SAFETY_TIMEOUT_MS: u64 = 2500;
 
+#[derive(Debug, Clone)]
+pub struct ZoneSpec {
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub min_val: u8,
+    pub max_val: u8,
+    /// Value change corresponding to sliding across the entire trackpad height (0.0 -> 1.0).
+    pub units_per_full_height: f32,
+}
+
+impl ZoneSpec {
+    pub fn right_screen(cfg: &Config) -> Self {
+        Self {
+            x_min: cfg.zone_x_min,
+            x_max: 1.0,
+            y_min: cfg.zone_y_min,
+            y_max: cfg.zone_y_max,
+            min_val: cfg.min_brightness,
+            max_val: cfg.max_brightness,
+            units_per_full_height: 100.0 * cfg.sensitivity,
+        }
+    }
+
+    pub fn left_keyboard(cfg: &Config) -> Self {
+        Self {
+            x_min: 0.0,
+            x_max: cfg.left_zone_x_max,
+            y_min: cfg.zone_y_min,
+            y_max: cfg.zone_y_max,
+            min_val: 0,
+            max_val: cfg.kbd_max_level,
+            units_per_full_height: cfg.kbd_sensitivity,
+        }
+    }
+}
+
 pub struct GestureDetector {
     cfg: Config,
+    zone: ZoneSpec,
     state: State,
 }
 
 impl GestureDetector {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: Config, zone: ZoneSpec) -> Self {
         Self {
             cfg,
+            zone,
             state: State::Idle,
         }
     }
@@ -87,9 +127,10 @@ impl GestureDetector {
     }
 
     fn in_zone(&self, x: f32, y: f32, margin: f32) -> bool {
-        x >= (self.cfg.zone_x_min - margin).max(0.0)
-            && y >= (self.cfg.zone_y_min - margin).max(0.0)
-            && y <= (self.cfg.zone_y_max + margin).min(1.0)
+        x >= (self.zone.x_min - margin).max(0.0)
+            && x <= (self.zone.x_max + margin).min(1.0)
+            && y >= (self.zone.y_min - margin).max(0.0)
+            && y <= (self.zone.y_max + margin).min(1.0)
     }
 
     #[inline]
@@ -238,7 +279,7 @@ impl GestureDetector {
                         && Self::dist(c.x, c.y, x, y) <= self.cfg.double_tap_max_dist
                     {
                         let clamped = current_brightness
-                            .clamp(self.cfg.min_brightness, self.cfg.max_brightness);
+                            .clamp(self.zone.min_val, self.zone.max_val);
                         self.state = State::Active {
                             id: c.id,
                             anchor_y: c.y,
@@ -279,13 +320,13 @@ impl GestureDetector {
                         moved = true;
                         // Re-base delta from anchor_y so initial movement feels smooth with no jump.
                         let dy = anchor_y - c.y;
-                        brightness_f = (brightness_f + dy * 100.0 * self.cfg.sensitivity)
-                            .clamp(self.cfg.min_brightness as f32, self.cfg.max_brightness as f32);
+                        brightness_f = (brightness_f + dy * self.zone.units_per_full_height)
+                            .clamp(self.zone.min_val as f32, self.zone.max_val as f32);
                     } else if moved {
-                        // Moving finger UP decreases normalized Y -> positive dy increases brightness.
+                        // Moving finger UP decreases normalized Y -> positive dy increases value.
                         let dy = last_y - c.y;
-                        brightness_f = (brightness_f + dy * 100.0 * self.cfg.sensitivity)
-                            .clamp(self.cfg.min_brightness as f32, self.cfg.max_brightness as f32);
+                        brightness_f = (brightness_f + dy * self.zone.units_per_full_height)
+                            .clamp(self.zone.min_val as f32, self.zone.max_val as f32);
                     }
 
                     self.state = State::Active {
@@ -301,7 +342,7 @@ impl GestureDetector {
                     if moved {
                         let rounded = brightness_f
                             .round()
-                            .clamp(self.cfg.min_brightness as f32, self.cfg.max_brightness as f32)
+                            .clamp(self.zone.min_val as f32, self.zone.max_val as f32)
                             as u8;
                         if rounded != last_sent {
                             last_sent = rounded;
@@ -351,9 +392,9 @@ impl GestureDetector {
                 }
                 if let Some(c) = single {
                     if self.in_zone(c.x, c.y, 0.05) {
-                        // Allow sliding anywhere along the right edge once armed.
+                        // Allow sliding anywhere along the same edge once armed.
                         let clamped = current_brightness
-                            .clamp(self.cfg.min_brightness, self.cfg.max_brightness);
+                            .clamp(self.zone.min_val, self.zone.max_val);
                         self.state = State::Active {
                             id: c.id,
                             anchor_y: c.y,
@@ -364,7 +405,7 @@ impl GestureDetector {
                             last_event: now,
                         };
                         return GestureEvent::EnterMode;
-                    } else if c.x < (self.cfg.zone_x_min - 0.05) {
+                    } else {
                         // Touched main area of trackpad: immediately resume normal use.
                         self.state = State::Idle;
                         return GestureEvent::ExitMode;
@@ -391,7 +432,9 @@ mod tests {
 
     #[test]
     fn double_tap_and_slide_up_increases_brightness() {
-        let mut d = GestureDetector::new(Config::default());
+        let cfg = Config::default();
+        let zone = ZoneSpec::right_screen(&cfg);
+        let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
         // 1st tap on right-middle edge
@@ -447,7 +490,9 @@ mod tests {
 
     #[test]
     fn double_tap_lift_then_re_touch_slide_works() {
-        let mut d = GestureDetector::new(Config::default());
+        let cfg = Config::default();
+        let zone = ZoneSpec::right_screen(&cfg);
+        let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
         d.process_frame(&tap_contact(1, 0.90, 0.50), 40, t0);
@@ -484,8 +529,56 @@ mod tests {
     }
 
     #[test]
+    fn double_tap_left_edge_controls_keyboard_backlight_levels() {
+        let cfg = Config::default();
+        let zone = ZoneSpec::left_keyboard(&cfg);
+        let mut d = GestureDetector::new(cfg, zone);
+        let t0 = Instant::now();
+
+        d.process_frame(&tap_contact(1, 0.08, 0.50), 0, t0);
+        d.process_frame(&[], 0, t0 + Duration::from_millis(80));
+        assert_eq!(
+            d.process_frame(
+                &tap_contact(2, 0.08, 0.50),
+                0,
+                t0 + Duration::from_millis(180)
+            ),
+            GestureEvent::EnterMode
+        );
+        // Slide up by 0.18 -> +1.08 -> level 1 (Low)
+        assert_eq!(
+            d.process_frame(
+                &tap_contact(2, 0.08, 0.32),
+                0,
+                t0 + Duration::from_millis(250)
+            ),
+            GestureEvent::SetBrightness(1)
+        );
+        // Slide up another 0.18 -> +1.08 -> level 2 (High)
+        assert_eq!(
+            d.process_frame(
+                &tap_contact(2, 0.08, 0.14),
+                1,
+                t0 + Duration::from_millis(330)
+            ),
+            GestureEvent::SetBrightness(2)
+        );
+        // Slide down by 0.35 -> level 0 (Off)
+        assert_eq!(
+            d.process_frame(
+                &tap_contact(2, 0.08, 0.49),
+                2,
+                t0 + Duration::from_millis(430)
+            ),
+            GestureEvent::SetBrightness(0)
+        );
+    }
+
+    #[test]
     fn double_tap_outside_zone_is_ignored() {
-        let mut d = GestureDetector::new(Config::default());
+        let cfg = Config::default();
+        let zone = ZoneSpec::right_screen(&cfg);
+        let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
         // Center of trackpad (x=0.50)
@@ -515,7 +608,9 @@ mod tests {
 
     #[test]
     fn two_finger_touch_cancels_mode() {
-        let mut d = GestureDetector::new(Config::default());
+        let cfg = Config::default();
+        let zone = ZoneSpec::right_screen(&cfg);
+        let mut d = GestureDetector::new(cfg, zone);
         let t0 = Instant::now();
 
         d.process_frame(&tap_contact(1, 0.90, 0.50), 50, t0);

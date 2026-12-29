@@ -4,6 +4,7 @@ mod brightness;
 mod config;
 mod gesture;
 mod hid;
+mod kbd_backlight;
 mod osd;
 mod tray;
 
@@ -32,8 +33,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use brightness::BrightnessController;
 use config::Config;
-use gesture::{GestureDetector, GestureEvent};
+use gesture::{GestureDetector, GestureEvent, ZoneSpec};
 use hid::TouchParser;
+use kbd_backlight::KbdBacklightController;
 use osd::{OsdWindow, TIMER_OSD_FADE};
 use tray::{
     open_config_file, toggle_autostart, TrayIcon, MENU_EXIT, MENU_OPEN_CONFIG,
@@ -54,8 +56,10 @@ struct AppState {
     lock_cursor: bool,
     show_osd: bool,
     parser: TouchParser,
-    detector: GestureDetector,
+    right_detector: GestureDetector,
+    left_detector: GestureDetector,
     brightness: BrightnessController,
+    kbd: KbdBacklightController,
     osd: Option<OsdWindow>,
     tray: Option<TrayIcon>,
     raw_buf: Vec<u8>,
@@ -69,13 +73,29 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let debug = args.iter().any(|a| a == "--debug" || a == "-d");
     let test_wmi = args.iter().any(|a| a == "--test-wmi");
+    let test_kbd = args.iter().any(|a| a == "--test-kbd");
     let force_tray = args.iter().any(|a| a == "--tray");
     let force_osd = args.iter().any(|a| a == "--osd");
 
-    if debug || test_wmi {
+    if debug || test_wmi || test_kbd {
         unsafe {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
+    }
+
+    if test_kbd {
+        let kbd = KbdBacklightController::start(2, true);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let cur = kbd.get();
+        println!("[test-kbd] Current keyboard backlight level: {cur}");
+        let next = if cur < 2 { cur + 1 } else { 0 };
+        println!("[test-kbd] Briefly stepping {cur} -> {next} -> {cur}");
+        kbd.set(next);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        kbd.set(cur);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        println!("[test-kbd] Done.");
+        return;
     }
 
     if test_wmi {
@@ -112,14 +132,14 @@ fn main() {
     let cfg = Config::load();
     if debug {
         println!(
-            "Edge Brightness starting (zone x>={:.2}, y={:.2}..{:.2}, sens={:.2}, config={})",
+            "Edge Brightness starting (right x>={:.2} screen, left x<={:.2} keyboard, y={:.2}..{:.2}, config={})",
             cfg.zone_x_min,
+            cfg.left_zone_x_max,
             cfg.zone_y_min,
             cfg.zone_y_max,
-            cfg.sensitivity,
             Config::config_path().display()
         );
-        println!("Double-tap right edge (middle) and slide UP/DOWN to adjust brightness. Ctrl+C to exit.");
+        println!("Double-tap RIGHT edge -> screen brightness; LEFT edge -> keyboard backlight. Ctrl+C to exit.");
     }
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
@@ -178,14 +198,20 @@ fn main() {
         None
     };
 
+    let right_zone = ZoneSpec::right_screen(&cfg);
+    let left_zone = ZoneSpec::left_keyboard(&cfg);
+    let kbd_max = cfg.kbd_max_level;
+
     let state = AppState {
         debug,
         enabled: true,
         lock_cursor: cfg.lock_cursor,
         show_osd,
         parser: TouchParser::new(),
-        detector: GestureDetector::new(cfg),
+        right_detector: GestureDetector::new(cfg.clone(), right_zone),
+        left_detector: GestureDetector::new(cfg, left_zone),
         brightness: BrightnessController::start(debug),
+        kbd: KbdBacklightController::start(kbd_max, debug),
         osd,
         tray,
         raw_buf: vec![0u8; 512],
@@ -368,8 +394,22 @@ fn handle_raw_input(lparam: LPARAM) {
 
         let now = Instant::now();
         let cur_b = app.brightness.get();
-        let ev = app.detector.process_frame(&contacts, cur_b, now);
-        apply_event(app, ev);
+        let cur_k = app.kbd.get();
+        let left_busy = app.left_detector.is_in_mode();
+        let right_busy = app.right_detector.is_in_mode();
+
+        let rev = if !left_busy {
+            app.right_detector.process_frame(&contacts, cur_b, now)
+        } else {
+            GestureEvent::None
+        };
+        let lev = if !right_busy && !app.right_detector.is_in_mode() {
+            app.left_detector.process_frame(&contacts, cur_k, now)
+        } else {
+            GestureEvent::None
+        };
+        apply_right_event(app, rev);
+        apply_left_event(app, lev);
     });
 }
 
@@ -381,14 +421,24 @@ fn handle_tick() {
         let Some(app) = opt.as_mut() else {
             return;
         };
-        let ev = app.detector.tick(Instant::now());
-        apply_event(app, ev);
+        let now = Instant::now();
+        let rev = app.right_detector.tick(now);
+        let lev = app.left_detector.tick(now);
+        apply_right_event(app, rev);
+        apply_left_event(app, lev);
     });
 }
 
-fn apply_event(app: &mut AppState, ev: GestureEvent) {
-    let should_lock = app.enabled && app.lock_cursor && app.detector.is_actively_adjusting();
+fn sync_cursor_lock(app: &AppState) {
+    let should_lock = app.enabled
+        && app.lock_cursor
+        && (app.right_detector.is_actively_adjusting()
+            || app.left_detector.is_actively_adjusting());
     CURSOR_LOCKED.store(should_lock, Ordering::Relaxed);
+}
+
+fn apply_right_event(app: &mut AppState, ev: GestureEvent) {
+    sync_cursor_lock(app);
 
     match ev {
         GestureEvent::None => {}
@@ -396,7 +446,7 @@ fn apply_event(app: &mut AppState, ev: GestureEvent) {
             app.brightness.refresh();
             let b = app.brightness.get();
             if app.debug {
-                println!("[gesture] ENTER brightness mode (current={b}%)");
+                println!("[gesture:right] ENTER screen brightness mode (current={b}%)");
             }
             if app.show_osd {
                 if let Some(osd) = app.osd.as_mut() {
@@ -406,7 +456,7 @@ fn apply_event(app: &mut AppState, ev: GestureEvent) {
         }
         GestureEvent::SetBrightness(level) => {
             if app.debug {
-                println!("[gesture] SET brightness -> {level}%");
+                println!("[gesture:right] SET screen brightness -> {level}%");
             }
             app.brightness.set(level);
             if app.show_osd {
@@ -417,10 +467,38 @@ fn apply_event(app: &mut AppState, ev: GestureEvent) {
         }
         GestureEvent::ExitMode => {
             if app.debug {
-                println!("[gesture] EXIT brightness mode");
+                println!("[gesture:right] EXIT screen brightness mode");
             }
             if let Some(osd) = app.osd.as_mut() {
                 osd.begin_fade();
+            }
+        }
+    }
+}
+
+fn apply_left_event(app: &mut AppState, ev: GestureEvent) {
+    sync_cursor_lock(app);
+
+    match ev {
+        GestureEvent::None => {}
+        GestureEvent::EnterMode => {
+            app.kbd.refresh();
+            if app.debug {
+                println!(
+                    "[gesture:left] ENTER keyboard backlight mode (current={})",
+                    app.kbd.get()
+                );
+            }
+        }
+        GestureEvent::SetBrightness(level) => {
+            if app.debug {
+                println!("[gesture:left] SET keyboard backlight -> {level}");
+            }
+            app.kbd.set(level);
+        }
+        GestureEvent::ExitMode => {
+            if app.debug {
+                println!("[gesture:left] EXIT keyboard backlight mode");
             }
         }
     }
@@ -434,8 +512,10 @@ fn handle_menu_command(cmd: u32) {
                     if let Some(app) = opt.as_mut() {
                         app.enabled = !app.enabled;
                         if !app.enabled {
-                            let ev = app.detector.reset();
-                            apply_event(app, ev);
+                            let rev = app.right_detector.reset();
+                            let lev = app.left_detector.reset();
+                            apply_right_event(app, rev);
+                            apply_left_event(app, lev);
                             CURSOR_LOCKED.store(false, Ordering::Relaxed);
                         }
                         if let Some(tray) = app.tray.as_ref() {

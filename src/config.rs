@@ -3,11 +3,13 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Minimum normalized X coordinate (0.0 = left edge, 1.0 = right edge) for the activation zone.
+    /// Minimum normalized X coordinate (0.0 = left edge, 1.0 = right edge) for the right-edge zone (screen brightness).
     pub zone_x_min: f32,
-    /// Minimum normalized Y coordinate (0.0 = top edge, 1.0 = bottom edge) for the activation zone.
+    /// Maximum normalized X coordinate for the left-edge zone (keyboard backlight).
+    pub left_zone_x_max: f32,
+    /// Minimum normalized Y coordinate (0.0 = top edge, 1.0 = bottom edge) for both edge zones.
     pub zone_y_min: f32,
-    /// Maximum normalized Y coordinate for the activation zone.
+    /// Maximum normalized Y coordinate for both edge zones.
     pub zone_y_max: f32,
     /// Maximum duration (ms) for a tap to count.
     pub tap_max_duration_ms: u64,
@@ -21,12 +23,16 @@ pub struct Config {
     pub reentry_grace_ms: u64,
     /// Grace window (ms) after sliding and lifting so the user can reposition and continue adjusting.
     pub post_adjust_grace_ms: u64,
-    /// Brightness sensitivity: fraction of full trackpad height -> 100% range multiplier.
+    /// Screen brightness sensitivity: fraction of full trackpad height -> 100% range multiplier.
     pub sensitivity: f32,
-    /// Minimum brightness percentage (1..=100) so the screen never accidentally goes completely black.
+    /// Minimum screen brightness percentage (1..=100) so the screen never accidentally goes completely black.
     pub min_brightness: u8,
-    /// Maximum brightness percentage.
+    /// Maximum screen brightness percentage.
     pub max_brightness: u8,
+    /// Maximum keyboard backlight level (2 = Off/Low/High, 3 = includes Auto).
+    pub kbd_max_level: u8,
+    /// Keyboard backlight sensitivity (levels per full trackpad height).
+    pub kbd_sensitivity: f32,
     /// Lock mouse cursor movement while actively dragging brightness.
     pub lock_cursor: bool,
     /// Show the translucent floating pill HUD on the right edge of the screen.
@@ -39,6 +45,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             zone_x_min: 0.78,
+            left_zone_x_max: 0.22,
             zone_y_min: 0.20,
             zone_y_max: 0.80,
             tap_max_duration_ms: 280,
@@ -50,6 +57,8 @@ impl Default for Config {
             sensitivity: 1.6,
             min_brightness: 1,
             max_brightness: 100,
+            kbd_max_level: 2,
+            kbd_sensitivity: 6.0,
             lock_cursor: true,
             show_osd: false,
             show_tray: false,
@@ -87,8 +96,9 @@ impl Config {
             "# Edge Brightness Configuration\n\
              # Restart the app after editing this file.\n\
              \n\
-             # Activation zone on the trackpad (normalized 0.0..1.0; Y=0 is top, X=1 is right)\n\
+             # Activation zones on the trackpad (normalized 0.0..1.0; Y=0 is top, X=0 is left, X=1 is right)\n\
              zone_x_min={}\n\
+             left_zone_x_max={}\n\
              zone_y_min={}\n\
              zone_y_max={}\n\
              \n\
@@ -100,16 +110,21 @@ impl Config {
              reentry_grace_ms={}\n\
              post_adjust_grace_ms={}\n\
              \n\
-             # Brightness adjustment feel\n\
+             # Screen brightness adjustment feel (right edge)\n\
              sensitivity={}\n\
              min_brightness={}\n\
              max_brightness={}\n\
+             \n\
+             # Keyboard backlight adjustment feel (left edge: 0=Off, 1=Low, 2=High, 3=Auto)\n\
+             kbd_max_level={}\n\
+             kbd_sensitivity={}\n\
              \n\
              # Behavior\n\
              lock_cursor={}\n\
              show_osd={}\n\
              show_tray={}\n",
             self.zone_x_min,
+            self.left_zone_x_max,
             self.zone_y_min,
             self.zone_y_max,
             self.tap_max_duration_ms,
@@ -121,6 +136,8 @@ impl Config {
             self.sensitivity,
             self.min_brightness,
             self.max_brightness,
+            self.kbd_max_level,
+            self.kbd_sensitivity,
             self.lock_cursor,
             self.show_osd,
             self.show_tray,
@@ -143,6 +160,11 @@ impl Config {
                 "zone_x_min" => {
                     if let Ok(x) = val.parse() {
                         self.zone_x_min = x;
+                    }
+                }
+                "left_zone_x_max" => {
+                    if let Ok(x) = val.parse() {
+                        self.left_zone_x_max = x;
                     }
                 }
                 "zone_y_min" => {
@@ -200,6 +222,16 @@ impl Config {
                         self.max_brightness = x;
                     }
                 }
+                "kbd_max_level" => {
+                    if let Ok(x) = val.parse() {
+                        self.kbd_max_level = x;
+                    }
+                }
+                "kbd_sensitivity" => {
+                    if let Ok(x) = val.parse() {
+                        self.kbd_sensitivity = x;
+                    }
+                }
                 "lock_cursor" => {
                     if let Ok(x) = val.parse() {
                         self.lock_cursor = x;
@@ -221,11 +253,14 @@ impl Config {
     }
 
     fn sanitize(&mut self) {
-        self.zone_x_min = self.zone_x_min.clamp(0.4, 0.98);
+        self.zone_x_min = self.zone_x_min.clamp(0.55, 0.98);
+        self.left_zone_x_max = self.left_zone_x_max.clamp(0.02, 0.45);
         self.zone_y_min = self.zone_y_min.clamp(0.0, 0.8);
         self.zone_y_max = self.zone_y_max.clamp(self.zone_y_min + 0.1, 1.0);
         self.sensitivity = self.sensitivity.clamp(0.2, 6.0);
         self.min_brightness = self.min_brightness.min(99);
         self.max_brightness = self.max_brightness.clamp(self.min_brightness + 1, 100);
+        self.kbd_max_level = self.kbd_max_level.clamp(1, 3);
+        self.kbd_sensitivity = self.kbd_sensitivity.clamp(1.0, 20.0);
     }
 }

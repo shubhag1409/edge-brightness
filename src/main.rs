@@ -7,7 +7,6 @@ mod hid;
 mod kbd_backlight;
 mod osd;
 mod tray;
-mod volume;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,11 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use brightness::BrightnessController;
 use config::Config;
-use gesture::{GestureDetector, GestureEvent, GestureMode, ZoneSpec};
+use gesture::{GestureDetector, GestureEvent, ZoneSpec};
 use hid::TouchParser;
 use kbd_backlight::KbdBacklightController;
 use osd::{OsdWindow, TIMER_OSD_FADE};
-use volume::VolumeController;
 use tray::{
     open_config_file, toggle_autostart, TrayIcon, MENU_EXIT, MENU_OPEN_CONFIG,
     MENU_TOGGLE_AUTOSTART, MENU_TOGGLE_ENABLED, MENU_TOGGLE_LOCK_CURSOR, MENU_TOGGLE_OSD,
@@ -61,7 +59,6 @@ struct AppState {
     right_detector: GestureDetector,
     left_detector: GestureDetector,
     brightness: BrightnessController,
-    volume: VolumeController,
     kbd: KbdBacklightController,
     osd: Option<OsdWindow>,
     tray: Option<TrayIcon>,
@@ -77,29 +74,13 @@ fn main() {
     let debug = args.iter().any(|a| a == "--debug" || a == "-d");
     let test_wmi = args.iter().any(|a| a == "--test-wmi");
     let test_kbd = args.iter().any(|a| a == "--test-kbd");
-    let test_vol = args.iter().any(|a| a == "--test-vol");
     let force_tray = args.iter().any(|a| a == "--tray");
     let force_osd = args.iter().any(|a| a == "--osd");
 
-    if debug || test_wmi || test_kbd || test_vol {
+    if debug || test_wmi || test_kbd {
         unsafe {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
-    }
-
-    if test_vol {
-        let vol = VolumeController::start(true);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let cur = vol.get();
-        println!("[test-vol] Read current speaker volume: {cur}%");
-        let nudge = if cur < 95 { cur + 2 } else { cur - 2 };
-        println!("[test-vol] Briefly nudging {cur}% -> {nudge}% -> {cur}%");
-        vol.set(nudge);
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        vol.set(cur);
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        println!("[test-vol] Done.");
-        return;
     }
 
     if test_kbd {
@@ -158,7 +139,7 @@ fn main() {
             cfg.zone_y_max,
             Config::config_path().display()
         );
-        println!("RIGHT edge: double-tap -> screen brightness, triple-tap -> speaker volume. LEFT edge: double-tap -> keyboard backlight.");
+        println!("Double-tap RIGHT edge -> screen brightness; LEFT edge -> keyboard backlight. Ctrl+C to exit.");
     }
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
@@ -217,7 +198,7 @@ fn main() {
         None
     };
 
-    let right_zone = ZoneSpec::right_screen_and_volume(&cfg);
+    let right_zone = ZoneSpec::right_screen(&cfg);
     let left_zone = ZoneSpec::left_keyboard(&cfg);
     let kbd_max = cfg.kbd_max_level;
 
@@ -230,7 +211,6 @@ fn main() {
         right_detector: GestureDetector::new(cfg.clone(), right_zone),
         left_detector: GestureDetector::new(cfg, left_zone),
         brightness: BrightnessController::start(debug),
-        volume: VolumeController::start(debug),
         kbd: KbdBacklightController::start(kbd_max, debug),
         osd,
         tray,
@@ -414,18 +394,17 @@ fn handle_raw_input(lparam: LPARAM) {
 
         let now = Instant::now();
         let cur_b = app.brightness.get();
-        let cur_v = app.volume.get();
         let cur_k = app.kbd.get();
         let left_busy = app.left_detector.is_in_mode();
         let right_busy = app.right_detector.is_in_mode();
 
         let rev = if !left_busy {
-            app.right_detector.process_frame(&contacts, cur_b, cur_v, now)
+            app.right_detector.process_frame(&contacts, cur_b, now)
         } else {
             GestureEvent::None
         };
         let lev = if !right_busy && !app.right_detector.is_in_mode() {
-            app.left_detector.process_frame(&contacts, cur_k, 0, now)
+            app.left_detector.process_frame(&contacts, cur_k, now)
         } else {
             GestureEvent::None
         };
@@ -443,8 +422,8 @@ fn handle_tick() {
             return;
         };
         let now = Instant::now();
-        let rev = app.right_detector.tick(now, app.brightness.get());
-        let lev = app.left_detector.tick(now, app.kbd.get());
+        let rev = app.right_detector.tick(now);
+        let lev = app.left_detector.tick(now);
         apply_right_event(app, rev);
         apply_left_event(app, lev);
     });
@@ -463,7 +442,7 @@ fn apply_right_event(app: &mut AppState, ev: GestureEvent) {
 
     match ev {
         GestureEvent::None => {}
-        GestureEvent::EnterMode(GestureMode::Primary) => {
+        GestureEvent::EnterMode => {
             app.brightness.refresh();
             let b = app.brightness.get();
             if app.debug {
@@ -475,19 +454,7 @@ fn apply_right_event(app: &mut AppState, ev: GestureEvent) {
                 }
             }
         }
-        GestureEvent::EnterMode(GestureMode::Secondary) => {
-            app.volume.refresh();
-            let v = app.volume.get();
-            if app.debug {
-                println!("[gesture:right] ENTER speaker volume mode (current={v}%)");
-            }
-            if app.show_osd {
-                if let Some(osd) = app.osd.as_mut() {
-                    osd.show(v);
-                }
-            }
-        }
-        GestureEvent::SetValue(GestureMode::Primary, level) => {
+        GestureEvent::SetBrightness(level) => {
             if app.debug {
                 println!("[gesture:right] SET screen brightness -> {level}%");
             }
@@ -498,20 +465,9 @@ fn apply_right_event(app: &mut AppState, ev: GestureEvent) {
                 }
             }
         }
-        GestureEvent::SetValue(GestureMode::Secondary, level) => {
+        GestureEvent::ExitMode => {
             if app.debug {
-                println!("[gesture:right] SET speaker volume -> {level}%");
-            }
-            app.volume.set(level);
-            if app.show_osd {
-                if let Some(osd) = app.osd.as_mut() {
-                    osd.show(level);
-                }
-            }
-        }
-        GestureEvent::ExitMode(_) => {
-            if app.debug {
-                println!("[gesture:right] EXIT mode");
+                println!("[gesture:right] EXIT screen brightness mode");
             }
             if let Some(osd) = app.osd.as_mut() {
                 osd.begin_fade();
@@ -525,7 +481,7 @@ fn apply_left_event(app: &mut AppState, ev: GestureEvent) {
 
     match ev {
         GestureEvent::None => {}
-        GestureEvent::EnterMode(_) => {
+        GestureEvent::EnterMode => {
             app.kbd.refresh();
             if app.debug {
                 println!(
@@ -534,13 +490,13 @@ fn apply_left_event(app: &mut AppState, ev: GestureEvent) {
                 );
             }
         }
-        GestureEvent::SetValue(_, level) => {
+        GestureEvent::SetBrightness(level) => {
             if app.debug {
                 println!("[gesture:left] SET keyboard backlight -> {level}");
             }
             app.kbd.set(level);
         }
-        GestureEvent::ExitMode(_) => {
+        GestureEvent::ExitMode => {
             if app.debug {
                 println!("[gesture:left] EXIT keyboard backlight mode");
             }
